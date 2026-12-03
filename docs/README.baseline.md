@@ -31,10 +31,10 @@ Under real adversarial conditions, this design breaks down immediately:
 
 ### How OBSX Enforces Protocol Invariants
 
-* **Cryptographic Micro-Proof-of-Work (PoW)**: Every session requires solving an ephemeral SHA-256 micro-puzzle. Modern browsers solve it typically in ~15ms via Web Crypto (depending on device CPU and configured difficulty), while automated botnets face an unsustainable hardware compute tax.
+* **Cryptographic Micro-Proof-of-Work (PoW)**: Every verification session requires solving an ephemeral SHA-256 micro-puzzle (typically ~15ms via Web Crypto, depending on device CPU and configured difficulty), and the Zone 2 Origin Shield enforces SHA-256 bit-prefix PoW on challenged traffic, imposing an authentic CPU cost on automated botnets.
 * **Mandatory Attestation**: Empty payloads (`{}`) or unattested tokens are automatically hard-rejected with Risk 100 (`missing_telemetry`).
 * **Web IDL Descriptor Auditing**: Probes function property descriptors to detect `.bind()` poisoning, `Proxy` wrappers, and web unblocker shims while respecting genuine native browser accessors.
-* **Kinematic Jerk Entropy ($d^3x/dt^3$)**: Evaluates natural human neuromuscular tremor; artificial linear paths and synthetic Bezier splines are flagged.
+* **Kinematic Jerk & Anti-Noise Physics ($d^3x/dt^3$)**: Evaluates 3rd-derivative jerk variation, timestamp monotonicity, sampling-interval variance, and 2D white-noise tortuosity to flag linear paths, synthetic splines, and naive random-jitter spoofing.
 * **Subnet-Scoped Rate Limiting**: Pre-auth endpoints are rate-limited per IP subnet, eliminating third-party account lockout denial-of-service.
 
 ---
@@ -227,10 +227,10 @@ Most anti-bot products rely on security through obscurity: obfuscating JavaScrip
 
 **OBSX Security was engineered specifically for public protocol transparency:**
 
-* **Mathematical Guarantees Over Secret Code**: Knowing our SHA-256 micro-puzzle solver does not allow an attacker to bypass it. The computational hardware cost must still be paid.
-* **Physics Over Heuristics**: Knowing our 3rd-derivative kinematic jerk evaluation ($d^3x/dt^3$) does not allow a headless bot to fabricate human neuromuscular tremor.
+* **Mathematical Guarantees Over Secret Code**: Knowing our SHA-256 micro-puzzle solver does not allow an attacker to bypass it. The computational hardware cost must still be paid across both the Security Gate and Origin Shield.
+* **Layered Behavioral Cost Over Obscurity**: Combining 3rd-derivative kinematic jerk ($d^3x/dt^3$), timestamp monotonicity, and white-noise tortuosity checks raises the modeling cost for automated scripts beyond simple splines or random jitter, acting as one corroborating layer alongside server-side PoW, HMAC action seals, and subnet rate limits.
 * **Zero Client-Side Secrets**: Private HMAC keys (`sk_live_...`) never touch client browsers.
-* **Minimal Runtime Footprint**: Zero external runtime npm dependencies; relies on native Node.js `crypto` and browser Web Crypto for core protocol execution.
+* **Minimal Runtime Footprint**: Zero external runtime npm dependencies; relies on native Node.js `crypto` and browser Web Crypto (with deterministic pure-JS SHA-256 fallback) for core protocol execution. The hosted reference node at `obsx.tech` sits behind a Cloudflare Tunnel / edge ingress in front of `lib/botshield.js` and `lib/core.js`.
 
 ---
 

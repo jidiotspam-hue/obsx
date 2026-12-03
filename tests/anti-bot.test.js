@@ -254,3 +254,91 @@ test('anti-bot: automated scanner probe signature (wd/hl/au) is flagged and reje
   assert.equal(v.verdict, 'reject');
   assert.ok(v.reasons.some((r) => r.code === 'bot_signature_probe'));
 });
+
+test('anti-bot: telemetry rejects uniform-dt spatial jitter, 2D white-noise spoofing, non-monotonic timestamps, constant touch radius, and metronome keystrokes', () => {
+  const telemetry = require('../lib/telemetry');
+
+  // 1. Uniform-dt loop with random spatial noise added to inflate angle/jerk entropy
+  const fixedDtNoise = Array.from({ length: 12 }, (_, i) => ({
+    x: 100 + i * 15 + ((i % 2 === 0 ? 1 : -1) * 3),
+    y: 200 + i * 9 + ((i % 3 === 0 ? 2 : -2)),
+    t: 1000 + i * 16,
+  }));
+  const fixedEval = telemetry.evaluatePointerDynamics(fixedDtNoise);
+  assert.equal(fixedEval.valid, false);
+  assert.equal(fixedEval.isSyntheticJerk, true);
+
+  // 2. Heavy 2D white-noise jitter with irregular dt (tortuosity + alternating reversals on both axes)
+  const heavyNoise = Array.from({ length: 14 }, (_, i) => ({
+    x: 100 + i * 2 + (i % 2 === 0 ? 8 : -8),
+    y: 100 + i * 2 + (i % 2 === 0 ? -7 : 7),
+    t: 1000 + i * 18 + (i % 3) * 7,
+  }));
+  const noiseEval = telemetry.evaluatePointerDynamics(heavyNoise);
+  assert.equal(noiseEval.valid, false);
+  assert.equal(noiseEval.isSyntheticJerk, true);
+
+  // 3. Non-monotonic timestamps (backwards t)
+  const backwards = [
+    { x: 10, y: 12, t: 100 },
+    { x: 30, y: 28, t: 140 },
+    { x: 55, y: 49, t: 120 },
+    { x: 80, y: 74, t: 190 },
+  ];
+  assert.equal(telemetry.evaluatePointerDynamics(backwards).isSyntheticJerk, true);
+
+  // 4. Constant contact radius with missing force variation
+  const flatRadiusTouches = Array.from({ length: 6 }, (_, i) => ({
+    x: 120 + i * 10,
+    y: 240 + i * 4,
+    r: 12,
+    t: 100 + i * 24,
+  }));
+  assert.equal(telemetry.evaluateTouchDynamics(flatRadiusTouches).isSyntheticTouch, true);
+
+  // 5. Alternating metronome keystroke intervals [40, 60, 40, 60, ...]
+  const metronomeKeys = [40, 60, 40, 60, 40, 60, 40, 60];
+  assert.equal(telemetry.evaluateKeystrokeCadence(metronomeKeys).isSyntheticCadence, true);
+});
+
+test('anti-bot: processVaultDrain guards non-object signals and blocks token/nonce override inside signals', async () => {
+  await core.resetVault();
+  const p = await core.loadProject(core.DEMO.pid);
+  const s = await core.startSession(p, { ip: '198.51.100.77', ua: 'Mozilla/5.0' });
+  let nonce = 0;
+  while (nonce < 100000) {
+    if (crypto.verifyPoW(s.challenge, String(nonce), s.powDifficulty)) break;
+    nonce++;
+  }
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2000;
+  try {
+    // Non-object / array signals fail cleanly without spreading indices into token/telemetry
+    const arrRes = await core.processVaultDrain({
+      mode: 'obsx',
+      token: s.token,
+      nonce: String(nonce),
+      signals: ['forged', 'array'],
+      clientIp: '198.51.100.77',
+      ua: 'Mozilla/5.0',
+    });
+    assert.equal(arrRes.drained, false);
+    assert.ok(arrRes.verdict.reasons.some((r) => r.code === 'missing_telemetry'));
+
+    // Signals object attempting to overwrite top-level token/nonce cannot substitute its own session
+    const sOther = await core.startSession(p, { ip: '198.51.100.77', ua: 'Mozilla/5.0' });
+    const overrideRes = await core.processVaultDrain({
+      mode: 'obsx',
+      token: 'forged.invalid.token',
+      nonce: '0',
+      signals: { token: sOther.token, nonce: '0', sh: 'trc_v1_live' },
+      clientIp: '198.51.100.77',
+      ua: 'Mozilla/5.0',
+    });
+    assert.equal(overrideRes.drained, false);
+    assert.ok(overrideRes.verdict.reasons.some((r) => r.code === 'invalid_token'));
+  } finally {
+    Date.now = realNow;
+  }
+});

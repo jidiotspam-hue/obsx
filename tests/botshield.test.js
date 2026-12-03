@@ -276,7 +276,7 @@ test('verified visitors get headroom, so a real surge is not punished', () => {
 
   let served = 0;
   for (let i = 0; i < 25; i++) {
-    if (!hit(ip, '/dashboard.html', BROWSER, cap, `obsx_bs=${cookie}`).handled) served++;
+    if (!hit(ip, '/dashboard.html', BOT, cap, `obsx_bs=${cookie}`).handled) served++;
   }
   assert.ok(served > 10, 'verified clients pass the 1x cap that stops unverified ones');
 });
@@ -945,4 +945,103 @@ test('the public telemetry view never leaks full addresses when no operator key 
     botshield.reset();
     botshield.config.enabled = false;
   }
+});
+
+test('SHA-256 PoW: browser challenge script solves real SHA-256 prefix and rejects FNV-1a-only nonces', () => {
+  const vm = require('node:vm');
+  const nodeCrypto = require('node:crypto');
+  fresh({ baseDifficulty: 8, maxDifficulty: 12, mode: 'always' });
+
+  const page = hit('198.51.100.77', '/', BOT, { activeConnections: 2, inFlight: 1, reqRate: 5 });
+  assert.strictEqual(page.status, 403);
+  const { cid, challenge, bits } = parseChallenge(page.body);
+
+  // An FNV-1a collision nonce that does NOT have SHA-256 leading zeros must be rejected by powOk
+  let fnvOnlyNonce = null;
+  for (let n = 0; n < 100000; n++) {
+    const s = String(n);
+    const fnvZero = (botshield.fnv1a(challenge + s) >>> (32 - bits)) === 0;
+    if (fnvZero && !botshield.powOk(challenge, s, bits)) {
+      fnvOnlyNonce = s;
+      break;
+    }
+  }
+  assert.ok(fnvOnlyNonce !== null, 'must locate an FNV-1a-only nonce that fails SHA-256 powOk');
+  assert.strictEqual(botshield.powOk(challenge, fnvOnlyNonce, bits), false);
+
+  // Run the actual inline script served inside CHALLENGE_HTML in a clean vm context
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(page.body);
+  assert.ok(scriptMatch, 'challenge HTML must contain inline solver script');
+  let redirectHref = '';
+  const statusEl = { textContent: '' };
+  const progEl = { style: { width: '' } };
+  const bitsEl = { textContent: '' };
+  const ctx = {
+    Date,
+    Math,
+    Uint8Array,
+    Uint32Array,
+    Int32Array,
+    TextEncoder,
+    encodeURIComponent,
+    unescape,
+    document: {
+      getElementById(id) {
+        if (id === 'status') return statusEl;
+        if (id === 'prog') return progEl;
+        if (id === 'bits') return bitsEl;
+        return { textContent: '', style: {} };
+      },
+    },
+    location: { href: '/' },
+    setTimeout(fn) {
+      fn();
+      redirectHref = ctx.location.href;
+    },
+  };
+  vm.runInNewContext(scriptMatch[1], ctx);
+
+  const solvedUrl = new URL(redirectHref, 'https://obsx.tech');
+  assert.strictEqual(solvedUrl.searchParams.get('__bs'), cid);
+  const bn = solvedUrl.searchParams.get('__bn');
+  assert.ok(bn && botshield.powOk(challenge, bn, bits), 'inline SHA-256 solver nonce must verify on server');
+  const digestWord = nodeCrypto.createHash('sha256').update(challenge + bn).digest().readUInt32BE(0);
+  assert.strictEqual(digestWord >>> (32 - bits), 0, 'digest prefix must have required SHA-256 leading zero bits');
+});
+
+test('obsx_bs clearance cookie binds to UA family and tolerates decoy tossed cookies', () => {
+  fresh({ baseDifficulty: 4, maxDifficulty: 8, mode: 'always' });
+  const ip = '198.51.100.88';
+  const page = hit(ip, '/', BOT, { activeConnections: 2, inFlight: 1, reqRate: 5 });
+  assert.strictEqual(page.status, 403);
+  const { cid, challenge, bits } = parseChallenge(page.body);
+  let bn = 0;
+  while (!botshield.powOk(challenge, String(bn), bits)) bn++;
+
+  const solveUrl = new URL('/?__bs=' + cid + '&__bn=' + bn, 'http://obsx.tech');
+  const solveRes = fakeRes();
+  botshield.evaluate({ headers: { 'user-agent': BOT, accept: 'text/html' }, method: 'GET' },
+    solveRes, ip, '/', 5, solveUrl, { activeConnections: 2, inFlight: 1 });
+  assert.strictEqual(solveRes.out.status, 302);
+  const setCookie = String(solveRes.out.headers['Set-Cookie'] || '');
+  const cookiePair = setCookie.split(';')[0];
+  assert.ok(cookiePair.startsWith('obsx_bs='), 'must issue obsx_bs clearance cookie');
+
+  // Matching IP + matching UA + tossed decoy cookie alongside real cookie passes cleanly
+  const validRes = fakeRes();
+  const validOut = botshield.evaluate(
+    { headers: { 'user-agent': BOT, accept: 'text/html', cookie: `obsx_bs=decoy_forged; ${cookiePair}` }, method: 'GET' },
+    validRes, ip, '/', 5, new URL('/', 'http://obsx.tech'), { activeConnections: 2, inFlight: 1 }
+  );
+  assert.strictEqual(validOut.handled, false);
+  assert.strictEqual(validOut.verified, true);
+
+  // Replaying the same clearance cookie from the same IP with a different UA (e.g. curl) is rejected/re-challenged
+  const crossUaRes = fakeRes();
+  const crossUaOut = botshield.evaluate(
+    { headers: { 'user-agent': 'curl/8.7.1', accept: '*/*', cookie: cookiePair }, method: 'GET' },
+    crossUaRes, ip, '/', 5, new URL('/', 'http://obsx.tech'), { activeConnections: 2, inFlight: 1 }
+  );
+  assert.strictEqual(crossUaOut.handled, true);
+  assert.strictEqual(crossUaOut.verified, false);
 });
