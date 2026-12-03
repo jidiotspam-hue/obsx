@@ -64,9 +64,10 @@ OBSX eliminates this entire attack surface by transforming client integrity into
 * Traditional `Function.prototype.toString` checks fail against `.bind()` because ECMAScript specifies that bound functions print `function () { [native code] }`.
 * OBSX audits the property descriptor (`Object.getOwnPropertyDescriptor(fn, 'name')`) to detect `bound ` prefixes, and validates identity against pristine load-time references.
 
-### Invariant 4: Biometric Entropy & Jerk Analysis
-* Human mouse movement minimizes jerk ($\frac{d^3 x}{dt^3}$) and produces non-zero angle and velocity entropy.
-* Synthetic scripts emitting linear segments ($E_\theta < 0.5$) or instant coordinate warps ($v > 50\text{ px/ms}$) are flagged as `linear_pointer`.
+### Invariant 4: Biometric Entropy, Anti-Noise & Jerk Analysis
+* Human mouse movement exhibits natural timing jitter and coherent trajectory dynamics ($\frac{d^3 x}{dt^3}$), whereas linear paths, synthetic splines, fixed-interval timers, and naive random-noise overlays fail monotonicity, sampling-variance, and tortuosity invariants.
+* Synthetic scripts emitting linear segments ($E_\theta < 0.5$) or instant coordinate warps ($v > 50\text{ px/ms}$) are flagged as `linear_pointer` or `synthetic_pointer`; degenerate jerk, frozen/non-monotonic timestamps, or noisy synthetic jitter trigger `synthetic_cadence`.
+* Because client-side signals execute in an untrusted browser environment, behavioral telemetry acts as a defense-in-depth layer alongside server-side SHA-256 PoW (in both Security Gate and BotShield Origin Shield), HMAC action seals, and subnet-scoped rate controls. Hosted deployments (such as `obsx.tech`) may additionally terminate edge traffic through Cloudflare Tunnel / proxy infrastructure in front of the origin node.
 
 ---
 
