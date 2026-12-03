@@ -1056,3 +1056,74 @@ test('dx: tracer.min.js exposes Tracer global, honors data-tracer-site, and supp
     sandbox.OBSX.reset();
   }
 });
+
+test('dx: obsx.min.js solves SHA-256 PoW via pure-JS fallback when crypto.subtle is absent', async () => {
+  const obsxBundle = fs.readFileSync(path.join(ROOT, 'public/obsx.min.js'), 'utf8');
+  const scriptEl = {
+    src: `${baseUrl}/obsx.min.js?v=2.3.0-b3`,
+    getAttribute(name) {
+      if (name === 'data-obsx-site') return testProject.publicKey;
+      if (name === 'data-obsx-auto') return 'false';
+      return null;
+    },
+  };
+  const sandbox = {
+    window: null,
+    document: {
+      currentScript: scriptEl,
+      readyState: 'complete',
+      referrer: '',
+      body: { appendChild() {} },
+      getElementById() { return null; },
+      querySelector(sel) {
+        if (sel.includes('data-obsx-site') || sel.includes('obsx.min.js')) return scriptEl;
+        return null;
+      },
+      querySelectorAll() { return []; },
+      createElement() { return { type: '', name: '', value: '', dataset: {}, style: {} }; },
+      addEventListener() {},
+    },
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/130.0.0.0' },
+    location: { origin: 'http://plain-http.example.com', href: 'http://plain-http.example.com/', search: '' },
+    screen: { width: 1440, height: 900 },
+    TextEncoder,
+    Uint8Array,
+    Uint32Array,
+    Int32Array,
+    URL,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    crypto: {},
+    fetch: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      const res = await httpJson(init.method || 'GET', url, body, {
+        'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0',
+        ...(init.headers || {}),
+      });
+      return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.json };
+    },
+    setTimeout,
+    clearTimeout,
+    addEventListener() {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  sandbox.performance = { now: vm.runInContext('Date.now', sandbox) };
+  vm.runInContext(obsxBundle, sandbox);
+
+  try {
+    const kvStore = require('../lib/kv').getKv();
+    const sess = await sandbox.OBSX.init();
+    assert.ok(sess && sess.token && sess.nonce, 'SDK must solve SHA-256 PoW even without WebCrypto subtle');
+    const decoded = await cryptoLib.verifyToken(sess.token, kvStore);
+    assert.ok(decoded && decoded.s, 'token must verify on server');
+    const sessRow = await kvStore.hgetall(`tr:s:${decoded.s}`);
+    assert.ok(
+      cryptoLib.verifyPoW(sessRow.ch, String(sess.nonce), Number(sessRow.diff)),
+      'pure-JS fallback nonce must pass server SHA-256 verifyPoW'
+    );
+  } finally {
+    sandbox.OBSX.reset();
+  }
+});
